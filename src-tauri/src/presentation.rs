@@ -80,7 +80,9 @@ pub fn is_presented(occurrence_key: &str) -> bool {
 /// test asserts the exact call sequence. `Real` is the production implementation
 /// and holds no logic of its own.
 pub trait Surface {
-    /// Ensure panels are up, correctly placed, and the alert loop is running.
+    /// Engage the takeover: the alert loop is running, and panels are up and
+    /// correctly placed — or deliberately held back while nobody can see the
+    /// screen (locked / display asleep), to be built on unlock.
     fn show(&self) -> Result<(), String>;
     /// Close every panel and silence the alert.
     fn close(&self);
@@ -119,7 +121,8 @@ pub fn present_on(surface: &impl Surface, card: serde_json::Value) -> Result<(),
 
 /// Re-establish the overlay for cards that are still on screen. MAIN THREAD ONLY.
 ///
-/// The sleep/wake self-heal, run every scheduler tick. A fired alarm stays
+/// The sleep/wake self-heal, run every scheduler tick and on every screen
+/// lock/unlock edge (`spawn_screen_watch`). A fired alarm stays
 /// presented until the user actions it, but its panels can be torn down or
 /// stranded under it — most importantly across SYSTEM SLEEP, where display
 /// reconfiguration on wake leaves the panels on coordinates no screen covers while
@@ -185,6 +188,40 @@ pub fn finish(app: &AppHandle, occurrence_key: &str) {
 
 pub fn finish_all(app: &AppHandle) {
     finish_all_on(&Real(app));
+}
+
+/// How often the screen watcher samples the lock / display-sleep state. Short on
+/// purpose: it is the delay between the user unlocking and the alert appearing,
+/// while the sound is already beating. Each sample is two CoreGraphics calls.
+const SCREEN_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Re-assert the takeover the moment the screen becomes usable (or stops being).
+///
+/// `show` holds panels back while the screen is locked or the display asleep (see
+/// `overlay::show_overlays`), so something has to bring them up on unlock. The
+/// scheduler's per-tick re-assert would, but only up to 30 s later — 30 s of an
+/// alarm sounding over an empty screen. This samples the state every second and
+/// re-asserts on each EDGE while a card is presented; it never touches panels
+/// otherwise, so it can't resurrect a dismissed alert (`reassert` re-checks the
+/// card set on the main thread).
+pub fn spawn_screen_watch(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut was_usable = crate::overlay::screen_state().usable();
+        loop {
+            std::thread::sleep(SCREEN_WATCH_INTERVAL);
+            let usable = crate::overlay::screen_state().usable();
+            if usable != was_usable && any_presented() {
+                log::info!(
+                    "screen became {} with an alert up — re-asserting the takeover",
+                    if usable { "usable" } else { "unusable" }
+                );
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || reassert(&handle));
+            }
+            was_usable = usable;
+        }
+    });
 }
 
 

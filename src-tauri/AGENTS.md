@@ -43,6 +43,10 @@ window seeded with MOCK data — `?preview=1` → src/windows/tray/preview-data.
 to inspect the popover's list/scrolling OR the takeover's "Calendar origins"
 account list, with NO real calendar access or full-screen takeover; no TCC click
 needed) ·
+`ENTUCARA_TEST_SCREEN=<file>` (test-mode only: while the file reads `off`, the
+screen reports locked + display asleep — exercises the hold-while-locked /
+rebuild-on-unlock takeover without really locking the Mac; `echo on > file` to
+"unlock") ·
 `ENTUCARA_TELEMETRY=on|off` (force/kill log+event shipping; default follows the
 Settings toggle, off in test mode unless `on`) ·
 `ENTUCARA_TEST_ACCESS='<reason>[,recover_after=<secs>]'` (test-mode only: FORCE
@@ -163,6 +167,17 @@ two disagreed:
   the card set on the MAIN THREAD (the scheduler's own check is just an
   optimization to skip the hop), and why `close_overlays` is no longer an IPC
   command — being callable from the webview put that state one `invoke` away.
+
+- **cards present, screen unusable** (locked / display asleep / dark wake) → NO
+  panels; the sound carries the alert. Panels built (or left up) while nobody
+  could see the screen were invisible and undismissable after unlock — the
+  Dec 2026 force-quit reports, which per-tick re-framing did not fix. `show`
+  holds them back, `presentation::spawn_screen_watch` (1 s CoreGraphics poll,
+  acts only on lock/unlock EDGES while a card is up) rebuilds them on unlock.
+  Rebuilt panels get a fresh generation label (`overlay-<gen>-<screen>`), and
+  `overlay::PANELS` — not a `webview_windows()` scan — is the live set, because
+  `close()` is async and a just-closed panel is still listed (and still holds
+  its label: reusing it is the ObjC abort).
 
 The serialization that makes this safe: every mutation runs on the main thread —
 the fire path dispatches via `run_on_main_thread`, and the commands that reach

@@ -295,6 +295,9 @@ pub fn run() {
             // countdown current between calendar polls (and clears a finished one).
             #[cfg(target_os = "macos")]
             scheduler::spawn_menu_bar_loop(app.handle());
+            // Brings a held takeover up the second the user unlocks the screen.
+            #[cfg(target_os = "macos")]
+            presentation::spawn_screen_watch(app.handle());
 
             // Startup pre-flight: auto-prompt for calendar access if a returning
             // (already-onboarded) user's grant was lost — e.g. a rebuild re-signs

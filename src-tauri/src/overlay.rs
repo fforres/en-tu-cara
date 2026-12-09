@@ -43,6 +43,91 @@ static MAIN_OVERLAY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(No
 
 const OVERLAY_LABEL_PREFIX: &str = "overlay-";
 
+/// The panels of the CURRENT takeover, in screen order. Tracked here rather than
+/// scanned from `webview_windows()` because `close()` is async: a panel torn down a
+/// moment ago (screen locked → unlocked quickly) is still listed there, and must
+/// neither be re-fronted as if it were live nor collide with its replacement.
+static PANELS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Build generation, baked into every panel label (`overlay-<gen>-<screen>`), so a
+/// rebuild can never ask for a label a still-closing panel holds — reusing a taken
+/// label is the documented ObjC abort (see `show_overlays`).
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Set while an alert is up but held off-screen because nobody can see the screen.
+/// Only used to log the hold once instead of on every re-assert.
+static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayIsAsleep(display: u32) -> bool;
+}
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(cf: *const std::ffi::c_void);
+}
+
+/// What the login session says about the screen right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenState {
+    pub locked: bool,
+    pub display_asleep: bool,
+    /// False when another user owns the console (fast user switching).
+    pub on_console: bool,
+}
+
+impl ScreenState {
+    /// Can the user see (and click) a window we put up right now? Pure, for testing.
+    pub fn usable(self) -> bool {
+        !self.locked && !self.display_asleep && self.on_console
+    }
+}
+
+/// Test mode only: `ENTUCARA_TEST_SCREEN=<file>` — while that file reads `off`, the
+/// screen reports locked + display asleep, so the hold-and-rebuild-on-unlock flow
+/// is testable without really locking the Mac (which a script can't undo).
+fn test_screen_override() -> Option<ScreenState> {
+    if !crate::testmode::is_test_mode() {
+        return None;
+    }
+    let path = std::env::var_os("ENTUCARA_TEST_SCREEN")?;
+    let off = std::fs::read_to_string(path).ok()?.trim() == "off";
+    off.then_some(ScreenState { locked: true, display_asleep: true, on_console: true })
+}
+
+/// Read the lock / display-sleep / console state. Cheap and safe off the main
+/// thread (CoreGraphics session + display calls, no AppKit). If the session
+/// dictionary can't be read we report the screen as usable: holding the takeover
+/// back on a guess would be the worse failure.
+pub fn screen_state() -> ScreenState {
+    use objc2_foundation::{NSDictionary, NSNumber, NSString};
+    if let Some(forced) = test_screen_override() {
+        return forced;
+    }
+    let display_asleep = unsafe { CGDisplayIsAsleep(CGMainDisplayID()) };
+    let dict_ptr = unsafe { CGSessionCopyCurrentDictionary() };
+    if dict_ptr.is_null() {
+        return ScreenState { locked: false, display_asleep, on_console: true };
+    }
+    // SAFETY: CGSessionCopyCurrentDictionary returns an owned CFDictionaryRef, which
+    // is toll-free bridged to NSDictionary; we only read it, then release it.
+    let dict = unsafe { &*(dict_ptr as *const NSDictionary<NSString, objc2::runtime::AnyObject>) };
+    let flag = |key: &str| -> Option<bool> {
+        let value = dict.objectForKey(&NSString::from_str(key))?;
+        let number = value.downcast_ref::<NSNumber>()?;
+        Some(number.boolValue())
+    };
+    let state = ScreenState {
+        locked: flag("CGSSessionScreenIsLocked").unwrap_or(false),
+        display_asleep,
+        on_console: flag("kCGSSessionOnConsoleKey").unwrap_or(true),
+    };
+    unsafe { CFRelease(dict_ptr) };
+    state
+}
+
 /// Test-mode ground truth for checkpoint scripts: CGWindowList stops listing
 /// transparent panel windows after their content loads (verified 2026-06-05),
 /// so cp1b/cp3 assert against this file instead.
@@ -76,9 +161,10 @@ fn write_overlay_state(labels: &[String]) {
 }
 
 
-/// The creation index of an overlay label (`overlay-<i>`), or None if it isn't one.
+/// The screen index of an overlay label (`overlay-<gen>-<i>`, or the older
+/// `overlay-<i>`), or None if it isn't one.
 fn overlay_index(label: &str) -> Option<usize> {
-    label.strip_prefix(OVERLAY_LABEL_PREFIX)?.parse().ok()
+    label.strip_prefix(OVERLAY_LABEL_PREFIX)?.rsplit('-').next()?.parse().ok()
 }
 
 /// Overlay labels ordered by creation index. `webview_windows()` hands back an
@@ -235,10 +321,33 @@ fn resync_overlay_geometry(app: &AppHandle, live: &[String]) -> Option<String> {
 /// and the builder's failure path raised an ObjC exception that aborted Rust —
 /// caught by CP3 e2e 2026-06-05).
 pub fn show_overlays(app: &AppHandle) -> tauri::Result<Vec<String>> {
-    let live: Vec<String> = app
-        .webview_windows()
-        .keys()
-        .filter(|l| l.starts_with(OVERLAY_LABEL_PREFIX))
+    // Nobody can see the screen (locked, display asleep, another user on the
+    // console): hold the panels back and let the sound carry the alert. Twice in
+    // Dec 2026 an alarm fired the second the Mac woke, before the user unlocked,
+    // and after unlock nothing was visible or dismissable — sound looping, every
+    // per-tick re-assert (re-frame + re-front) changing nothing, force-quit the
+    // only exit. So a panel is never built while the screen is unusable, and
+    // panels that were up before a lock are torn down and rebuilt fresh rather
+    // than trusted to survive it. The screen watcher
+    // (`presentation::spawn_screen_watch`) re-asserts on unlock, which lands in
+    // the build path below.
+    let screen = screen_state();
+    if !screen.usable() {
+        if !HELD.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            log::info!("takeover held off-screen until the screen is usable ({screen:?}); sound continues");
+        }
+        if !lock_resilient(&PANELS).is_empty() {
+            close_panels(app);
+        }
+        crate::sound::start_alert_loop(app);
+        write_overlay_state(&[]);
+        return Ok(Vec::new());
+    }
+    HELD.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    let live: Vec<String> = lock_resilient(&PANELS)
+        .iter()
+        .filter(|l| app.get_webview_window(l).is_some())
         .cloned()
         .collect();
     if !live.is_empty() {
@@ -268,9 +377,10 @@ pub fn show_overlays(app: &AppHandle) -> tauri::Result<Vec<String>> {
     let monitors = app.available_monitors()?;
     let primary = app.primary_monitor()?.map(|m| m.position().to_owned());
     let mut labels = Vec::new();
+    let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
     for (i, monitor) in monitors.iter().enumerate() {
-        let label = format!("{OVERLAY_LABEL_PREFIX}{i}");
+        let label = format!("{OVERLAY_LABEL_PREFIX}{generation}-{i}");
 
         let scale = monitor.scale_factor();
         let pos = monitor.position().to_logical::<f64>(scale);
@@ -335,7 +445,8 @@ pub fn show_overlays(app: &AppHandle) -> tauri::Result<Vec<String>> {
         window.show()?;
         panel.order_front_regardless();
 
-        labels.push(label);
+        labels.push(label.clone());
+        lock_resilient(&PANELS).push(label);
     }
 
     // Autofocus the principal display: the main panel takes key status so Esc /
@@ -362,7 +473,16 @@ pub fn show_overlays(app: &AppHandle) -> tauri::Result<Vec<String>> {
 /// the webview, which made that state one `invoke` away.
 pub(crate) fn close_overlays(app: &AppHandle) {
     crate::sound::stop_alert_loop();
+    HELD.store(false, std::sync::atomic::Ordering::SeqCst);
     write_overlay_state(&[]);
+    close_panels(app);
+}
+
+/// Close every overlay panel, leaving the sound alone. Also sweeps panels from
+/// earlier generations still listed by `webview_windows()`.
+fn close_panels(app: &AppHandle) {
+    lock_resilient(&PANELS).clear();
+    *lock_resilient(&MAIN_OVERLAY) = None;
     for (label, _) in app.webview_windows() {
         if label.starts_with(OVERLAY_LABEL_PREFIX) {
             if let Ok(panel) = app.get_webview_panel(&label) {
@@ -610,6 +730,27 @@ mod tests {
             ]
         );
         assert_eq!(p.key_panel.as_deref(), Some("overlay-0"), "the primary screen's panel");
+    }
+
+    #[test]
+    fn the_takeover_is_held_whenever_nobody_can_see_the_screen() {
+        // Panels are never built while nobody can see the screen (the Dec 2026
+        // invisible-after-unlock reports). Every one of these states must hold them.
+        let open = ScreenState { locked: false, display_asleep: false, on_console: true };
+        assert!(open.usable());
+        assert!(!ScreenState { locked: true, ..open }.usable(), "lock screen");
+        assert!(!ScreenState { display_asleep: true, ..open }.usable(), "display off / dark wake");
+        assert!(!ScreenState { on_console: false, ..open }.usable(), "another user on the console");
+    }
+
+    #[test]
+    fn generation_labels_pair_with_screens_by_their_screen_index() {
+        // A rebuild after unlock uses a fresh generation so it can't collide with a
+        // still-closing panel; the screen pairing must read the LAST segment.
+        assert_eq!(overlay_index("overlay-7-0"), Some(0));
+        assert_eq!(overlay_index("overlay-7-12"), Some(12));
+        let live = labels(&["overlay-3-10", "overlay-3-2", "overlay-3-0"]);
+        assert_eq!(sorted_overlay_labels(&live), ["overlay-3-0", "overlay-3-2", "overlay-3-10"]);
     }
 
     #[test]

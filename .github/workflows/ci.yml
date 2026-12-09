@@ -44,7 +44,7 @@ jobs:
     # Linux — these tests must run on macOS. Kept lean to limit the 10x runner
     # cost: a stub dist satisfies tauri::generate_context!() (no Node/Vite build),
     # --lib skips the binary + doctests, and rust-cache makes warm runs fast.
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
 
