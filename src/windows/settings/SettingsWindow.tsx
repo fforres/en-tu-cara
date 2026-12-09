@@ -16,12 +16,11 @@ import {
 } from "./registry";
 import { searchSettings } from "./fuzzy";
 import { THEMES } from "../overlay/themes";
-import { checkForUpdate, installAndRelaunch } from "../../lib/updater";
+import type { UpdateStatus } from "../../lib/update-status";
 import { REASON_FETCH_FAILED, type AccessStatePayload } from "../../lib/access";
 import { Markdown } from "../../lib/markdown";
 import { ChangelogViewer } from "./ChangelogViewer";
 import { css } from "./styles";
-import type { Update } from "@tauri-apps/plugin-updater";
 import { capture, initTelemetry, setTelemetryEnabled } from "../../telemetry";
 
 interface CalendarInfo {
@@ -76,18 +75,8 @@ function Toggle({
   );
 }
 
-type CheckState =
-  | { kind: "idle" }
-  | { kind: "checking" }
-  | { kind: "uptodate" }
-  | { kind: "available"; version: string; notes?: string; date?: string; update: Update }
-  | { kind: "installing" }
-  | { kind: "error" };
+type CheckState = "idle" | "checking" | "installing" | "uptodate" | "error";
 
-// App version + a Check-for-Updates button (About tab). Its own component so the
-// check state can use hooks (a switch case can't). __APP_VERSION__ is baked by
-// Vite; the updater commands run here because the settings window holds the
-// updater capability (see capabilities/updater.json, windows: ["*"]).
 // Calendar-access-lost banner. Two loss modes, two CTAs (see lib/access.ts):
 // reads failing DESPITE a grant (poisoned TCC record) → the app repairs itself,
 // with "Repair access" as the manual escape hatch; any other reason → the grant
@@ -149,74 +138,92 @@ function AccessBanner({
   );
 }
 
+// App version + the update control (About tab). The Rust updater checks every 5
+// minutes and downloads quietly (src-tauri/src/updates.rs); this is just a view of
+// that status plus a manual "Check for Updates" and the "Restart to update"
+// action. Its own component so the state can use hooks. __APP_VERSION__ is baked
+// by Vite.
 function VersionControl() {
-  const [state, setState] = useState<CheckState>({ kind: "idle" });
+  const [check, setCheck] = useState<CheckState>("idle");
+  // The Rust side checks every 5 minutes and downloads what it finds, so by the
+  // time you open this tab an update may already be sitting there ready. Pull the
+  // current status on mount, then follow the live edges.
+  const [status, setStatus] = useState<UpdateStatus>({ state: "none" });
 
-  const check = useCallback(async () => {
-    setState({ kind: "checking" });
-    const result = await checkForUpdate();
-    if (result.status === "available") {
-      setState({
-        kind: "available",
-        version: result.version,
-        notes: result.notes,
-        date: result.date,
-        update: result.update,
-      });
-    } else if (result.status === "none") {
-      setState({ kind: "uptodate" });
-    } else {
-      setState({ kind: "error" });
-    }
+  useEffect(() => {
+    let alive = true;
+    void invoke<UpdateStatus>("get_update_status")
+      .then((s) => alive && setStatus(s))
+      .catch(() => {});
+    const unlisten = listen<UpdateStatus>("update-status", (e) => setStatus(e.payload));
+    return () => {
+      alive = false;
+      void unlisten.then((f) => f());
+    };
   }, []);
 
-  const install = useCallback(async (update: Update) => {
-    setState({ kind: "installing" });
+  const runCheck = useCallback(async () => {
+    setCheck("checking");
     try {
-      await installAndRelaunch(update);
+      const next = await invoke<UpdateStatus>("check_for_update_now");
+      setStatus(next);
+      setCheck(next.state === "none" ? "uptodate" : "idle");
     } catch {
-      setState({ kind: "error" });
+      setCheck("error");
     }
   }, []);
 
-  const busy = state.kind === "checking" || state.kind === "installing";
+  const install = useCallback(async () => {
+    setCheck("installing");
+    try {
+      await invoke("install_ready_update");
+    } catch {
+      setCheck("error");
+    }
+  }, []);
+
+  const busy = check === "checking" || check === "installing";
   return (
     <span
       style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", gap: 8 }}
     >
       <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
         <span style={{ fontVariantNumeric: "tabular-nums" }}>v{__APP_VERSION__}</span>
-        {state.kind === "available" ? (
+        {status.state === "ready" ? (
           <button
-            onClick={() => void install(state.update)}
-            style={{ font: "inherit", padding: "3px 10px", cursor: "pointer" }}
-          >
-            Update to v{state.version} &amp; restart
-          </button>
-        ) : (
-          <button
-            onClick={() => void check()}
+            onClick={() => void install()}
             disabled={busy}
             style={{ font: "inherit", padding: "3px 10px", cursor: "pointer" }}
           >
-            {state.kind === "checking"
+            {check === "installing" ? "Installing…" : `Restart to update to v${status.version}`}
+          </button>
+        ) : (
+          <button
+            onClick={() => void runCheck()}
+            disabled={busy || status.state === "downloading"}
+            style={{ font: "inherit", padding: "3px 10px", cursor: "pointer" }}
+          >
+            {check === "checking"
               ? "Checking…"
-              : state.kind === "installing"
-                ? "Installing…"
+              : status.state === "downloading"
+                ? `Downloading v${status.version}…`
                 : "Check for Updates"}
           </button>
         )}
-        {state.kind === "uptodate" && (
+        {status.state === "ready" && (
+          <span style={{ color: css.secondary, fontSize: 12 }}>Downloaded and ready</span>
+        )}
+        {check === "uptodate" && status.state === "none" && (
           <span style={{ color: css.secondary, fontSize: 12 }}>You're up to date</span>
         )}
-        {state.kind === "error" && (
+        {check === "error" && (
           <span style={{ color: css.secondary, fontSize: 12 }}>Couldn't check</span>
         )}
       </span>
-      {/* What's actually changing in the available update — straight from the
+      {/* What's actually changing in the ready update — straight from the
           incoming release's notes (latest.json body), so the user sees it
-          BEFORE relaunching into the new version. */}
-      {state.kind === "available" && state.notes?.trim() && (
+          BEFORE restarting into the new version. */}
+      {status.state === "ready" && status.notes?.trim() && (
         <div
           style={{
             fontSize: 12,
@@ -230,8 +237,8 @@ function VersionControl() {
             overflowY: "auto",
           }}
         >
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>What's new in v{state.version}</div>
-          <Markdown text={state.notes} />
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>What's new in v{status.version}</div>
+          <Markdown text={status.notes} />
         </div>
       )}
     </span>

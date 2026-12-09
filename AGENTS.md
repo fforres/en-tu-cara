@@ -21,6 +21,15 @@ bash scripts/checkpoints/cp3-auto.sh   # 25s full alarm-lifecycle e2e (see that 
 ## Do NOT
 
 - Run checkpoint scripts or `pkill "En Tu Cara"` while the user relies on alerts.
+- Disturb the user while you verify. They are usually working on this machine:
+  don't lock/sleep the Mac, put a takeover overlay on their real displays, steal
+  focus, or fire sounds/notifications without asking first. Verify hermetically
+  instead — a throwaway local server + an isolated `XDG_CONFIG_HOME` + a COPY of
+  the dev `.app` run from `/private/tmp` with `ENTUCARA_TEST_MODE=1
+  ENTUCARA_SILENT=1`; emulate hardware states with the test hooks
+  (`ENTUCARA_TEST_SCREEN`, `ENTUCARA_TEST_ACCESS`); look at UI in a small normal
+  window via `ENTUCARA_PREVIEW=popover|overlay`, or a VM if one exists — never
+  a fullscreen takeover on a real display. Kill only the processes you started.
 - Change the release bundle id `dev.fforres.entucara` OR rotate the Developer-ID
   signing cert — calendar (TCC) permission is keyed to the bundle id + the signing
   identity. CI signs every release with the SAME Developer-ID team (M4M27973Q7) +

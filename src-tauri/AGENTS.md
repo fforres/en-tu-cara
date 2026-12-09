@@ -17,6 +17,8 @@ Accessory (dock-less) menu-bar agent. Modules in `src/`:
   `AccessTracker`) + the macOS loud surfaces. See "Calendar access health" below.
 - `settings.rs` / `state.rs` — persisted user settings / fired-set+snoozes (JSON in
   `~/Library/Application Support/dev.fforres.entucara/`).
+- `updates.rs` — background self-update: check every 5 min, download quietly,
+  install only on the user's "Restart to update" (see "Updates" below).
 - `sound.rs` — native NSSound loop. `testmode.rs` — mock clock + fire log.
 - `obs.rs` — logging backbone: ONE tracing subscriber → rolling local file
   (always on) + WARN+ PostHog events + INFO+ PostHog Logs (OTLP/JSON), shipping
@@ -47,6 +49,8 @@ needed) ·
 screen reports locked + display asleep — exercises the hold-while-locked /
 rebuild-on-unlock takeover without really locking the Mac; `echo on > file` to
 "unlock") ·
+`ENTUCARA_TEST_UPDATE_INTERVAL_SECS=<n>` (test-mode only: first update check and
+every later one after `n` seconds instead of 8 s / 5 min) ·
 `ENTUCARA_TELEMETRY=on|off` (force/kill log+event shipping; default follows the
 Settings toggle, off in test mode unless `on`) ·
 `ENTUCARA_TEST_ACCESS='<reason>[,recover_after=<secs>]'` (test-mode only: FORCE
@@ -188,6 +192,39 @@ not a re-read.
 
 Panel geometry is driven through the native `NSWindow` frame from `NSScreen`
 frames, NOT `window.set_position`/`set_size` — see gotcha #10.
+
+## Updates (download in the background, install on the user's say-so)
+
+`updates.rs` owns the whole flow; the webviews only render `UpdateStatus`
+(`none | downloading | ready`, event `update-status`, mirrored in
+`src/lib/update-status.ts`). One thread: check ~8 s after launch, then every 5
+min; a newer version is downloaded (signature verified by the plugin) and held in
+memory. Only the FIRST check after launch installs + relaunches by itself;
+every later one stops at "ready", because an install restarts the process and
+could kill a live alert. The commands accept only the `settings`/`popover`
+windows (the overlay renders untrusted calendar text). Recurring failures are
+logged once per distinct error at info and otherwise debug — WARN+ ships to
+PostHog, so never warn per tick.
+
+**Test it without touching the installed app or the screen** (this is the recipe
+that verified the feature; no window opens):
+
+1. `pnpm tauri signer generate -w /tmp/u/key.key --ci -p ""` (throwaway key).
+2. A config file with `{"plugins":{"updater":{"endpoints":["http://127.0.0.1:8765/latest.json"],
+   "pubkey":"<contents of key.key.pub>","dangerousInsecureTransportProtocol":true}}}`.
+   Release builds reject `http` endpoints unless that flag is set, so the test
+   hooks live in a build-time config, never in the shipped app.
+3. `TAURI_SIGNING_PRIVATE_KEY="$(cat /tmp/u/key.key)" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+   pnpm tauri build --config src-tauri/tauri.dev.conf.json --config <that file> --bundles app`.
+   The `.app.tar.gz` + `.sig` it emits are a valid payload for that key.
+4. Serve a `latest.json` (`darwin-aarch64`, `signature` = the `.sig` text) with
+   `python3 -m http.server`; flip its `version` between the app's own (nothing
+   to do) and `99.0.0` (download). Run a COPY of the `.app` with
+   `ENTUCARA_TEST_MODE=1 ENTUCARA_SILENT=1 ENTUCARA_TEST_UPDATE_INTERVAL_SECS=5`.
+5. Gotcha: run the copy from `/private/tmp/...`, not `/tmp/...` — the updater
+   refuses an executable path containing a symlink. Another: a payload that is
+   really the same version as the server claims will relaunch-loop; flip the
+   server back after the first install.
 
 ## Do NOT
 

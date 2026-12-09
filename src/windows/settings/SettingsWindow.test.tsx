@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
@@ -63,6 +63,9 @@ beforeEach(() => {
     }
     if (cmd === "list_system_sounds") {
       return Promise.resolve(["Basso", "Sosumi", "Submarine"]);
+    }
+    if (cmd === "get_update_status" || cmd === "check_for_update_now") {
+      return Promise.resolve({ state: "none" });
     }
     return Promise.resolve(undefined);
   });
@@ -269,6 +272,69 @@ describe("SettingsWindow", () => {
       expect(call).toBeDefined();
       expect((call![1] as { url: string }).url).toContain("/issues/new");
     });
+  });
+
+  // Overrides get_update_status / check_for_update_now on top of the default mock.
+  function mockUpdates(opts: { status?: object; check?: object | Error }) {
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "get_update_status") {
+        return Promise.resolve(opts.status ?? { state: "none" });
+      }
+      if (cmd === "check_for_update_now") {
+        return opts.check instanceof Error
+          ? Promise.reject(opts.check)
+          : Promise.resolve(opts.check ?? { state: "none" });
+      }
+      return base(cmd, args);
+    });
+  }
+
+  it("About tab: an update the background check already downloaded is offered as a restart", async () => {
+    mockUpdates({ status: { state: "ready", version: "9.9.9", notes: "Shiny **new** thing" } });
+    await renderSettings();
+    fireEvent.click(screen.getByRole("button", { name: "About" }));
+    const restart = await screen.findByRole("button", { name: "Restart to update to v9.9.9" });
+    expect(screen.getByText("Downloaded and ready")).toBeInTheDocument();
+    expect(screen.getByText("What's new in v9.9.9")).toBeInTheDocument();
+    // Nothing is installed until the user asks.
+    expect(invokeMock.mock.calls.some((c: unknown[]) => c[0] === "install_ready_update")).toBe(
+      false,
+    );
+    fireEvent.click(restart);
+    await waitFor(() =>
+      expect(invokeMock.mock.calls.some((c: unknown[]) => c[0] === "install_ready_update")).toBe(
+        true,
+      ),
+    );
+  });
+
+  it("About tab: shows progress while the background download runs, and picks up the ready edge", async () => {
+    mockUpdates({ status: { state: "downloading", version: "9.9.9" } });
+    await renderSettings();
+    fireEvent.click(screen.getByRole("button", { name: "About" }));
+    const busy = await screen.findByRole("button", { name: "Downloading v9.9.9…" });
+    expect(busy).toBeDisabled();
+    // The Rust loop finishes the download → live event flips the button.
+    await waitFor(() => expect(listeners.has("update-status")).toBe(true));
+    act(() => {
+      listeners.get("update-status")!({ payload: { state: "ready", version: "9.9.9" } });
+    });
+    expect(
+      await screen.findByRole("button", { name: "Restart to update to v9.9.9" }),
+    ).toBeInTheDocument();
+  });
+
+  it("About tab: a manual check that finds nothing says so; one that fails says that", async () => {
+    mockUpdates({ check: { state: "none" } });
+    await renderSettings();
+    fireEvent.click(screen.getByRole("button", { name: "About" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Check for Updates" }));
+    expect(await screen.findByText("You're up to date")).toBeInTheDocument();
+
+    mockUpdates({ check: new Error("offline") });
+    fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
+    expect(await screen.findByText("Couldn't check")).toBeInTheDocument();
   });
 
   it("About tab lists the release history and expands a version's notes", async () => {

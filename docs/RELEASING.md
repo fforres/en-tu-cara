@@ -49,7 +49,7 @@ pnpm release minor                       (local — scripts/release.mjs)
                latest.json            ← the updater manifest
          │
          ▼  (within seconds of next launch, on every installed copy)
-in-app updater  (src/lib/updater.ts → tauri-plugin-updater)
+in-app updater  (src-tauri/src/updates.rs → tauri-plugin-updater)
   ├─ fetches  releases/latest/download/latest.json
   ├─ sees 0.2.0 > installed version
   ├─ downloads the .tar.gz, verifies its .sig against the embedded pubkey
@@ -75,10 +75,13 @@ Installed apps stay current on their own:
 - **Endpoint** (`tauri.conf.json` → `plugins.updater.endpoints`) points at
   `releases/latest/download/latest.json` — a stable URL that always resolves to
   the newest release. You never touch it again.
-- **Check timing**: `src/main.tsx` calls `runStartupUpdateCheck()` ~8s after the
-  tray window boots (release builds only). Change the cadence there — e.g. also
-  check on an interval, or add a "Check for Updates…" tray menu item that calls
-  `checkForUpdate()` from `src/lib/updater.ts`.
+- **Check timing**: `src-tauri/src/updates.rs` checks ~8s after launch and then
+  every 5 minutes (release builds only). Every check after the first only
+  DOWNLOADS (signature-verified, held in memory) — installing restarts the
+  process, which could swallow a live alert, so it waits for the user: Settings →
+  About shows "Restart to update to vX". The first check after launch installs
+  and relaunches on its own, so a login-launched menu-bar app still picks up
+  releases without anyone opening Settings. Cadence = `CHECK_INTERVAL` there.
 - **Trust**: each bundle is signed with the minisign key generated at setup; the
   app refuses any update whose signature doesn't match the `pubkey` baked into
   `tauri.conf.json`. Lose the private key and you can't ship updates the existing
