@@ -1,19 +1,14 @@
-// Self-update + a visible notification when it happens. The Rust updater plugin
-// checks the `latest.json` published on each GitHub release (see tauri.conf.json
-// → plugins.updater.endpoints), verifies the bundle's minisign signature against
-// the embedded pubkey, swaps the .app in place, and process::relaunch() restarts
-// into the new version.
+// The "Updated to v<current>" notice. The update machinery itself — a check every
+// 10 minutes, a quiet verified download, install on the user's say-so — lives in
+// Rust (src-tauri/src/updates.rs); this file only tells the user when a new
+// version has just taken over.
 //
-// Two notifications make a deploy observable end-to-end:
-//   1. "Installing v<next>…" — fired by the OLD version when it finds an update.
-//   2. "Updated to v<current>" — fired by the NEW version on its first launch,
-//      by comparing the running version against the last version we recorded.
-// (2) requires the previous version to have recorded its version, so this code
-// must ship in the version you update *from*.
+// Fired by the NEW version on its first launch, by comparing the running version
+// against the last version we recorded. That requires the previous version to
+// have recorded its version, so this code must ship in the version you update
+// *from*.
 //
 // Distribution: see docs/RELEASING.md.
-import { check, type Update } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
 import {
   isPermissionGranted,
   requestPermission,
@@ -62,69 +57,5 @@ export async function notifyIfUpdated(): Promise<void> {
     await store.set(LAST_VERSION_KEY, current);
   } catch (error) {
     console.warn("[updater] version-check failed:", error);
-  }
-}
-
-export type UpdateOutcome =
-  | { status: "none" }
-  | { status: "available"; version: string; notes?: string; date?: string; update: Update }
-  | { status: "error"; error: unknown };
-
-/**
- * Check for an update without installing. Returns the handle if one exists, plus
- * the incoming version's release notes (`update.body`, from latest.json — which
- * tauri-action fills from the GitHub release body = release.json's notes) and
- * date, so the UI can show what's actually changing before the user updates.
- */
-export async function checkForUpdate(): Promise<UpdateOutcome> {
-  try {
-    const update = await check();
-    if (!update) {
-      return { status: "none" };
-    }
-    return {
-      status: "available",
-      version: update.version,
-      notes: update.body,
-      date: update.date,
-      update,
-    };
-  } catch (error) {
-    return { status: "error", error };
-  }
-}
-
-/** Download + install the given update, then relaunch into it. */
-export async function installAndRelaunch(update: Update): Promise<void> {
-  await update.downloadAndInstall();
-  await relaunch();
-}
-
-/**
- * Fire-and-forget launch check. If an update exists we notify, install it, and
- * relaunch. Set `auto: false` to only notify (useful while the app is still
- * unsigned — a forced relaunch into an un-notarized bundle can hit Gatekeeper).
- */
-export async function runStartupUpdateCheck(auto = true): Promise<void> {
-  const result = await checkForUpdate();
-  if (result.status === "error") {
-    console.warn("[updater] check failed:", result.error);
-    return;
-  }
-  if (result.status === "none") {
-    console.info("[updater] up to date");
-    return;
-  }
-  console.info(`[updater] update available: ${result.version}`);
-  // Tell the user before we swap + relaunch, so there's a visible signal even
-  // when the relaunch is quick.
-  await notify("Updating En Tu Cara", `Installing v${result.version}…`);
-  if (!auto) {
-    return;
-  }
-  try {
-    await installAndRelaunch(result.update);
-  } catch (error) {
-    console.warn("[updater] install failed:", error);
   }
 }

@@ -27,6 +27,7 @@ mod state;
 mod telemetry;
 mod testmode;
 mod tray;
+mod updates;
 
 use tauri::Manager;
 
@@ -141,6 +142,9 @@ pub fn run() {
             scheduler::ignore_occurrence,
             scheduler::unignore_occurrence,
             scheduler::get_ignored,
+            updates::get_update_status,
+            updates::check_for_update_now,
+            updates::install_ready_update,
             tray::open_settings,
             tray::open_feedback,
             tray::maybe_show_onboarding,
@@ -180,6 +184,10 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             tray::setup(app.handle())?;
+
+            // Background updates: check every 10 min, download quietly, keep ready.
+            app.manage(updates::UpdateManager::default());
+            updates::spawn_update_loop(app.handle());
 
             // CP1a spike automation: dump calendars + events as JSON and keep running.
             // cp1a-auto.sh launches the packaged app with this env var, reads the file,

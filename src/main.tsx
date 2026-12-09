@@ -3,7 +3,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./global.css";
 import { invoke } from "@tauri-apps/api/core";
-import { notifyIfUpdated, runStartupUpdateCheck } from "./lib/updater";
+import { notifyIfUpdated } from "./lib/updater";
 import { initTelemetry } from "./telemetry";
 
 // Anonymized telemetry (PostHog). Runs per webview load; Rust decides whether it's
@@ -19,10 +19,10 @@ void initTelemetry();
     // First run → show the onboarding window (welcome + permission requests).
     // Dev + prod (the dev binary has its own TCC identity to grant).
     void invoke("maybe_show_onboarding");
-    // Self-update only in release builds.
+    // The "Updated to vX" notice only in release builds. The update check
+    // itself (every 10 min, download-only) lives in Rust: src-tauri/src/updates.rs.
     if (!import.meta.env.DEV) {
       void notifyIfUpdated();
-      setTimeout(() => void runStartupUpdateCheck(), 8000);
     }
   }
 }

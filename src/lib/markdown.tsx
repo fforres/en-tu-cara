@@ -3,13 +3,17 @@
 // elements (never dangerouslySetInnerHTML), so untrusted-looking text can't
 // inject markup. Anything fancier than the above renders as plain text.
 // Used by the changelog viewer and the self-update "what's new" panel.
-import type { ReactNode } from "react";
+import { Children, type ReactNode } from "react";
 
 function renderInline(text: string): ReactNode[] {
-  return text.split(/(\*\*[^*]+\*\*)/g).map((part, i) => {
-    const bold = /^\*\*([^*]+)\*\*$/.exec(part);
-    return bold ? <strong key={i}>{bold[1]}</strong> : <span key={i}>{part}</span>;
-  });
+  // The parts are positional text fragments with no identity of their own;
+  // Children.toArray keys them by position.
+  return Children.toArray(
+    text.split(/(\*\*[^*]+\*\*)/g).map((part) => {
+      const bold = /^\*\*([^*]+)\*\*$/.exec(part);
+      return bold ? <strong>{bold[1]}</strong> : <span>{part}</span>;
+    }),
+  );
 }
 
 export function Markdown({ text }: { text: string }) {
@@ -48,11 +52,9 @@ export function Markdown({ text }: { text: string }) {
       }
       blocks.push(
         <ul key={blocks.length} style={{ margin: "4px 0", paddingLeft: 18 }}>
-          {items.map((item, j) => (
-            <li key={j} style={{ marginBottom: 2 }}>
-              {renderInline(item)}
-            </li>
-          ))}
+          {Children.toArray(
+            items.map((item) => <li style={{ marginBottom: 2 }}>{renderInline(item)}</li>),
+          )}
         </ul>,
       );
       continue;

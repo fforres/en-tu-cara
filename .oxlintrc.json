@@ -16,6 +16,10 @@
   "rules": {
     "react/react-in-jsx-scope": "off",
     "curly": ["error", "all"],
+    "import/no-unassigned-import": [
+      "warn",
+      { "allow": ["**/*.css", "@testing-library/jest-dom/vitest"] }
+    ],
     "typescript/no-floating-promises": "error",
     "typescript/no-misused-promises": ["error", { "checksVoidReturn": { "attributes": false } }],
     "typescript/await-thenable": "error",
