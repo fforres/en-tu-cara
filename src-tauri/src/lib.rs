@@ -185,7 +185,7 @@ pub fn run() {
 
             tray::setup(app.handle())?;
 
-            // Background updates: check every 5 min, download quietly, keep ready.
+            // Background updates: check every 10 min, download quietly, keep ready.
             app.manage(updates::UpdateManager::default());
             updates::spawn_update_loop(app.handle());
 

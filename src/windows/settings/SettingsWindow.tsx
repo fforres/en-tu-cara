@@ -3,7 +3,7 @@
 // Raw macOS styling: system-ui, CSS system colors (opaque normal window — the
 // active/inactive system-color trap only applies to the overlay panels).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Children, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -138,14 +138,14 @@ function AccessBanner({
   );
 }
 
-// App version + the update control (About tab). The Rust updater checks every 5
+// App version + the update control (About tab). The Rust updater checks every 10
 // minutes and downloads quietly (src-tauri/src/updates.rs); this is just a view of
 // that status plus a manual "Check for Updates" and the "Restart to update"
 // action. Its own component so the state can use hooks. __APP_VERSION__ is baked
 // by Vite.
 function VersionControl() {
   const [check, setCheck] = useState<CheckState>("idle");
-  // The Rust side checks every 5 minutes and downloads what it finds, so by the
+  // The Rust side checks every 10 minutes and downloads what it finds, so by the
   // time you open this tab an update may already be sitting there ready. Pull the
   // current status on mount, then follow the live edges.
   const [status, setStatus] = useState<UpdateStatus>({ state: "none" });
@@ -187,13 +187,26 @@ function VersionControl() {
     <span
       style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", gap: 8 }}
     >
-      <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+      <span
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "flex-end",
+          flexWrap: "wrap",
+          gap: 10,
+        }}
+      >
         <span style={{ fontVariantNumeric: "tabular-nums" }}>v{__APP_VERSION__}</span>
         {status.state === "ready" ? (
           <button
             onClick={() => void install()}
             disabled={busy}
-            style={{ font: "inherit", padding: "3px 10px", cursor: "pointer" }}
+            style={{
+              font: "inherit",
+              padding: "3px 10px",
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+            }}
           >
             {check === "installing" ? "Installing…" : `Restart to update to v${status.version}`}
           </button>
@@ -201,7 +214,12 @@ function VersionControl() {
           <button
             onClick={() => void runCheck()}
             disabled={busy || status.state === "downloading"}
-            style={{ font: "inherit", padding: "3px 10px", cursor: "pointer" }}
+            style={{
+              font: "inherit",
+              padding: "3px 10px",
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+            }}
           >
             {check === "checking"
               ? "Checking…"
@@ -450,32 +468,37 @@ function ControlView({
       const setReminders = (next: number[]) => update({ reminders: next });
       return (
         <div style={{ display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-start" }}>
-          {reminders.map((m, i) => (
-            <span key={i} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <input
-                type="number"
-                aria-label={`Reminder ${i + 1}`}
-                min={1}
-                max={120}
-                value={m}
-                onChange={(e) => {
-                  const next = [...reminders];
-                  next[i] = Math.min(120, Math.max(1, Number(e.target.value) || 1));
-                  setReminders(next);
-                }}
-                style={{ width: 56, font: "inherit", padding: "3px 6px" }}
-              />
-              <span style={{ color: css.secondary, fontSize: 12 }}>min before</span>
-              <button
-                aria-label={`Remove reminder ${i + 1}`}
-                title="Remove"
-                onClick={() => setReminders(reminders.filter((_, j) => j !== i))}
-                style={{ font: "inherit", padding: "2px 8px", cursor: "pointer" }}
-              >
-                ×
-              </button>
-            </span>
-          ))}
+          {/* Reminders are positional slots (editing slot i edits reminders[i]), and
+              the same minute value may repeat, so the slot IS the identity:
+              Children.toArray assigns exactly that. */}
+          {Children.toArray(
+            reminders.map((m, i) => (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <input
+                  type="number"
+                  aria-label={`Reminder ${i + 1}`}
+                  min={1}
+                  max={120}
+                  value={m}
+                  onChange={(e) => {
+                    const next = [...reminders];
+                    next[i] = Math.min(120, Math.max(1, Number(e.target.value) || 1));
+                    setReminders(next);
+                  }}
+                  style={{ width: 56, font: "inherit", padding: "3px 6px" }}
+                />
+                <span style={{ color: css.secondary, fontSize: 12 }}>min before</span>
+                <button
+                  aria-label={`Remove reminder ${i + 1}`}
+                  title="Remove"
+                  onClick={() => setReminders(reminders.filter((_, j) => j !== i))}
+                  style={{ font: "inherit", padding: "2px 8px", cursor: "pointer" }}
+                >
+                  ×
+                </button>
+              </span>
+            )),
+          )}
           {reminders.length === 0 && (
             <span style={{ color: css.secondary, fontSize: 12 }}>
               No pre-event reminders — only the meeting-start alert will fire.
@@ -635,6 +658,9 @@ function ControlView({
       );
     }
   }
+  // Unreachable while the switch above covers every Control kind; keeps every
+  // path returning a value (and a new kind a compile error there, not here).
+  return null;
 }
 
 export function SettingsWindow() {

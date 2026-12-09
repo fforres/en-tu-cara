@@ -76,7 +76,7 @@ Installed apps stay current on their own:
   `releases/latest/download/latest.json` — a stable URL that always resolves to
   the newest release. You never touch it again.
 - **Check timing**: `src-tauri/src/updates.rs` checks ~8s after launch and then
-  every 5 minutes (release builds only). Every check after the first only
+  every 10 minutes (release builds only). Every check after the first only
   DOWNLOADS (signature-verified, held in memory) — installing restarts the
   process, which could swallow a live alert, so it waits for the user: Settings →
   About shows "Restart to update to vX". The first check after launch installs

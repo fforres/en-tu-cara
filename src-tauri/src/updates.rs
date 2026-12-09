@@ -1,4 +1,4 @@
-//! Background updates: look for a new version every few minutes, download it
+//! Background updates: look for a new version every 10 minutes, download it
 //! quietly, and keep it READY — installing only when the user asks.
 //!
 //! Before this, the app asked once, ~8s after launch, and never again; a menu-bar
@@ -24,7 +24,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-const CHECK_INTERVAL: Duration = Duration::from_secs(300);
+const CHECK_INTERVAL: Duration = Duration::from_secs(600);
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(8);
 /// Frontend event carrying the current [`UpdateStatus`] on every change.
 const STATUS_EVENT: &str = "update-status";
@@ -88,7 +88,7 @@ fn status_of(downloading: Option<&str>, ready: Option<&Ready>) -> UpdateStatus {
 }
 
 /// Download only when the offered version isn't the one already held — otherwise
-/// every 5-minute tick would re-fetch a bundle we already have.
+/// every 10-minute tick would re-fetch a bundle we already have.
 fn needs_download(ready_version: Option<&str>, offered: &str) -> bool {
     ready_version != Some(offered)
 }
@@ -125,15 +125,25 @@ fn publish<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.emit(STATUS_EVENT, &status);
 }
 
+/// What one check+download cycle produced.
+struct Cycle {
+    status: UpdateStatus,
+    /// A version finished downloading during THIS cycle (not one already held).
+    newly_ready: bool,
+}
+
 /// One check, and — if a newer version exists that we don't already hold — one
 /// download. Never installs.
-async fn run_cycle<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateStatus, String> {
+async fn run_cycle<R: Runtime>(app: &AppHandle<R>) -> Result<Cycle, String> {
     let mgr = app.state::<UpdateManager>();
     let _cycle = mgr.cycle.lock().await;
 
     let updater = app.updater().map_err(|e| e.to_string())?;
     let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
-        return Ok(mgr.status());
+        return Ok(Cycle {
+            status: mgr.status(),
+            newly_ready: false,
+        });
     };
 
     let held = mgr
@@ -144,7 +154,10 @@ async fn run_cycle<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateStatus, Strin
         .as_ref()
         .map(|r| r.version.clone());
     if !needs_download(held.as_deref(), &update.version) {
-        return Ok(mgr.status());
+        return Ok(Cycle {
+            status: mgr.status(),
+            newly_ready: false,
+        });
     }
 
     log::info!(
@@ -178,7 +191,10 @@ async fn run_cycle<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateStatus, Strin
     }
     drop(inner);
     publish(app);
-    Ok(mgr.status())
+    Ok(Cycle {
+        status: mgr.status(),
+        newly_ready: true,
+    })
 }
 
 /// Install the held update and restart into it. On a failed install the update
@@ -202,6 +218,36 @@ fn install_ready<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     app.restart();
 }
 
+/// What the loop does after a cycle.
+#[derive(Debug, PartialEq)]
+enum FollowUp {
+    /// First check after launch found an update: install + relaunch (the
+    /// pre-existing launch behaviour).
+    InstallNow,
+    /// A later check finished downloading a version: tell the user once, don't
+    /// touch the running app.
+    Announce,
+    Nothing,
+}
+
+fn follow_up(first_check: bool, newly_ready: bool) -> FollowUp {
+    match (first_check, newly_ready) {
+        (_, false) => FollowUp::Nothing,
+        (true, true) => FollowUp::InstallNow,
+        (false, true) => FollowUp::Announce,
+    }
+}
+
+/// A macOS notification, except in scripted (test-mode) runs, which stay silent
+/// but still log that one would have been shown.
+fn notify(app: &AppHandle, title: &str, body: &str) {
+    log::info!("notification: {title} — {body}");
+    if crate::testmode::is_test_mode() {
+        return;
+    }
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
 /// Start the background loop. Release builds only (a `pnpm tauri:dev` debug
 /// binary must never replace itself), plus test builds that point the updater
 /// at a local server via config.
@@ -219,35 +265,43 @@ pub fn spawn_update_loop(app: &AppHandle) {
             // A failing check (offline, proxy, bad manifest) repeats every tick,
             // and WARN+ ships to PostHog — so log each DISTINCT failure once, at
             // info, and stay quiet until it changes or clears.
-            match tauri::async_runtime::block_on(run_cycle(&app)) {
-                Ok(status) => {
+            let newly_ready = match tauri::async_runtime::block_on(run_cycle(&app)) {
+                Ok(cycle) => {
                     last_error = None;
-                    log::debug!("update check: {status:?}");
+                    log::debug!("update check: {:?}", cycle.status);
+                    cycle.newly_ready
                 }
                 Err(e) => {
                     if last_error.as_deref() != Some(e.as_str()) {
                         log::info!("update check failed: {e}");
                     }
                     last_error = Some(e);
+                    false
                 }
-            }
-            if first {
-                first = false;
-                if let UpdateStatus::Ready { version, .. } = app.state::<UpdateManager>().status() {
-                    // Scripted (test-mode) runs stay silent.
-                    if !crate::testmode::is_test_mode() {
-                        let _ = app
-                            .notification()
-                            .builder()
-                            .title("Updating En Tu Cara")
-                            .body(format!("Installing v{version}…"))
-                            .show();
-                    }
+            };
+            let version = match app.state::<UpdateManager>().status() {
+                UpdateStatus::Ready { version, .. } => version,
+                _ => String::new(),
+            };
+            match follow_up(first, newly_ready) {
+                FollowUp::InstallNow => {
+                    notify(
+                        &app,
+                        "Updating En Tu Cara",
+                        &format!("Installing v{version}…"),
+                    );
                     if let Err(e) = install_ready(&app) {
                         log::warn!("launch-time install failed: {e}");
                     }
                 }
+                FollowUp::Announce => notify(
+                    &app,
+                    "En Tu Cara update ready",
+                    &format!("v{version} is downloaded. Open Settings → About to restart into it."),
+                ),
+                FollowUp::Nothing => {}
             }
+            first = false;
             std::thread::sleep(interval);
         }
     });
@@ -267,7 +321,7 @@ pub async fn check_for_update_now(
     window: WebviewWindow,
 ) -> Result<UpdateStatus, String> {
     trusted(&window)?;
-    run_cycle(&app).await
+    run_cycle(&app).await.map(|c| c.status)
 }
 
 #[tauri::command]
@@ -288,9 +342,9 @@ mod tests {
     }
 
     #[test]
-    fn production_checks_every_five_minutes_after_a_short_launch_delay() {
+    fn production_checks_every_ten_minutes_after_a_short_launch_delay() {
         assert_eq!(schedule(None), (FIRST_CHECK_DELAY, CHECK_INTERVAL));
-        assert_eq!(CHECK_INTERVAL, Duration::from_secs(300));
+        assert_eq!(CHECK_INTERVAL, Duration::from_secs(600));
         // A zero/garbage override must not turn into a busy loop.
         assert_eq!(schedule(Some(0)), (FIRST_CHECK_DELAY, CHECK_INTERVAL));
     }
@@ -301,6 +355,16 @@ mod tests {
             schedule(Some(4)),
             (Duration::from_secs(4), Duration::from_secs(4))
         );
+    }
+
+    #[test]
+    fn only_a_fresh_download_does_anything_and_only_launch_installs() {
+        assert_eq!(follow_up(true, true), FollowUp::InstallNow);
+        assert_eq!(follow_up(false, true), FollowUp::Announce);
+        // Nothing new (up to date, already holding it, or the check failed):
+        // never a repeat notification, never an install.
+        assert_eq!(follow_up(true, false), FollowUp::Nothing);
+        assert_eq!(follow_up(false, false), FollowUp::Nothing);
     }
 
     #[test]

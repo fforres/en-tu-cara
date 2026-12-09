@@ -117,7 +117,7 @@ describe("SettingsWindow", () => {
     fireEvent.click(screen.getByRole("button", { name: "Event Filters" }));
     fireEvent.click(screen.getByRole("switch", { name: "Only events with a video link" }));
     await waitFor(() => {
-      const call = invokeMock.mock.calls.find((call: unknown[]) => call[0] === "set_settings");
+      const call = invokeMock.mock.calls.find((c: unknown[]) => c[0] === "set_settings");
       expect(call).toBeTruthy();
       expect(call![1].settings.only_video_events).toBe(true);
       expect(call![1].settings.reminders).toEqual([5]); // rest untouched
@@ -135,7 +135,7 @@ describe("SettingsWindow", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => {
-      const call = invokeMock.mock.calls.find((call: unknown[]) => call[0] === "submit_feedback");
+      const call = invokeMock.mock.calls.find((c: unknown[]) => c[0] === "submit_feedback");
       expect(call).toBeTruthy();
       expect(call![1].message).toBe("add a dark theme");
       expect(call![1].email).toBe("me@x.io");
@@ -208,7 +208,7 @@ describe("SettingsWindow", () => {
     expect(await screen.findByText("felipe@jsconf.cl")).toBeInTheDocument(); // account header
     fireEvent.click(screen.getByRole("checkbox", { name: /Holidays in Chile/ }));
     await waitFor(() => {
-      const call = invokeMock.mock.calls.findLast((call: unknown[]) => call[0] === "set_settings");
+      const call = invokeMock.mock.calls.findLast((c: unknown[]) => c[0] === "set_settings");
       expect(call![1].settings.enabled_calendar_ids).toEqual(["work"]);
     });
   });
@@ -233,7 +233,7 @@ describe("SettingsWindow", () => {
     fireEvent.click(screen.getByRole("button", { name: "Calendars" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: /Holidays in Chile/ }));
     await waitFor(() => {
-      const call = invokeMock.mock.calls.findLast((call: unknown[]) => call[0] === "set_settings");
+      const call = invokeMock.mock.calls.findLast((c: unknown[]) => c[0] === "set_settings");
       expect(call![1].settings.enabled_calendar_ids).toBeNull();
     });
   });
@@ -356,7 +356,7 @@ describe("SettingsWindow", () => {
     const input = screen.getByLabelText("Reminder 1");
     fireEvent.change(input, { target: { value: "999" } });
     await waitFor(() => {
-      const call = invokeMock.mock.calls.findLast((call: unknown[]) => call[0] === "set_settings");
+      const call = invokeMock.mock.calls.findLast((c: unknown[]) => c[0] === "set_settings");
       expect(call![1].settings.reminders).toEqual([120]); // clamped to max
     });
   });

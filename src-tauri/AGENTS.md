@@ -17,7 +17,7 @@ Accessory (dock-less) menu-bar agent. Modules in `src/`:
   `AccessTracker`) + the macOS loud surfaces. See "Calendar access health" below.
 - `settings.rs` / `state.rs` — persisted user settings / fired-set+snoozes (JSON in
   `~/Library/Application Support/dev.fforres.entucara/`).
-- `updates.rs` — background self-update: check every 5 min, download quietly,
+- `updates.rs` — background self-update: check every 10 min, download quietly,
   install only on the user's "Restart to update" (see "Updates" below).
 - `sound.rs` — native NSSound loop. `testmode.rs` — mock clock + fire log.
 - `obs.rs` — logging backbone: ONE tracing subscriber → rolling local file
@@ -50,7 +50,7 @@ screen reports locked + display asleep — exercises the hold-while-locked /
 rebuild-on-unlock takeover without really locking the Mac; `echo on > file` to
 "unlock") ·
 `ENTUCARA_TEST_UPDATE_INTERVAL_SECS=<n>` (test-mode only: first update check and
-every later one after `n` seconds instead of 8 s / 5 min) ·
+every later one after `n` seconds instead of 8 s / 10 min) ·
 `ENTUCARA_TELEMETRY=on|off` (force/kill log+event shipping; default follows the
 Settings toggle, off in test mode unless `on`) ·
 `ENTUCARA_TEST_ACCESS='<reason>[,recover_after=<secs>]'` (test-mode only: FORCE
@@ -197,11 +197,13 @@ frames, NOT `window.set_position`/`set_size` — see gotcha #10.
 
 `updates.rs` owns the whole flow; the webviews only render `UpdateStatus`
 (`none | downloading | ready`, event `update-status`, mirrored in
-`src/lib/update-status.ts`). One thread: check ~8 s after launch, then every 5
+`src/lib/update-status.ts`). One thread: check ~8 s after launch, then every 10
 min; a newer version is downloaded (signature verified by the plugin) and held in
 memory. Only the FIRST check after launch installs + relaunches by itself;
-every later one stops at "ready", because an install restarts the process and
-could kill a live alert. The commands accept only the `settings`/`popover`
+every later one stops at "ready" and posts ONE macOS notification per downloaded
+version ("update ready — open Settings → About"; silent in test mode, but still
+logged as `notification: …`), because an install restarts the process and could
+kill a live alert. The commands accept only the `settings`/`popover`
 windows (the overlay renders untrusted calendar text). Recurring failures are
 logged once per distinct error at info and otherwise debug — WARN+ ships to
 PostHog, so never warn per tick.

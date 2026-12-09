@@ -1,5 +1,5 @@
 // The "Updated to v<current>" notice. The update machinery itself — a check every
-// 5 minutes, a quiet verified download, install on the user's say-so — lives in
+// 10 minutes, a quiet verified download, install on the user's say-so — lives in
 // Rust (src-tauri/src/updates.rs); this file only tells the user when a new
 // version has just taken over.
 //

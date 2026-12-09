@@ -20,7 +20,7 @@ void initTelemetry();
     // Dev + prod (the dev binary has its own TCC identity to grant).
     void invoke("maybe_show_onboarding");
     // The "Updated to vX" notice only in release builds. The update check
-    // itself (every 5 min, download-only) lives in Rust: src-tauri/src/updates.rs.
+    // itself (every 10 min, download-only) lives in Rust: src-tauri/src/updates.rs.
     if (!import.meta.env.DEV) {
       void notifyIfUpdated();
     }
